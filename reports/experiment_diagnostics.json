@@ -1,0 +1,21 @@
+{
+  "n_total": 42000,
+  "n_treat": 21098,
+  "n_control": 20902,
+  "srm_chi2": 0.9146666666666666,
+  "srm_p_value": 0.33887923920748797,
+  "city_balance_chi2": 2.4061572696258606,
+  "city_balance_p_value": 0.49248947810412347,
+  "city_balance_dof": 3,
+  "mann_whitney_u": 222638186.5,
+  "mann_whitney_p_value": 0.016047641520014845,
+  "bootstrap_lift_95_ci_low": 10.10247077720188,
+  "bootstrap_lift_95_ci_high": 19.934512144103415,
+  "avg_night_delivery_fee_treat": 0.0,
+  "avg_night_delivery_fee_control": 25.0,
+  "pct_zero_fee_treat": 100.0,
+  "pct_zero_fee_control": 0.0,
+  "novelty_lift_slope_pp_per_week": -4.257947976814221,
+  "novelty_lift_trend_p_value": 0.002153314505990197,
+  "novelty_lift_r_squared": 0.8144418279260738
+}

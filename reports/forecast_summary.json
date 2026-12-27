@@ -1,0 +1,16 @@
+{
+  "n_history_weeks": 8,
+  "best_backtest_model": "Holt Damped Trend",
+  "best_backtest_mape_pct": 1.531992016345309,
+  "ols_weekly_slope_orders": -51.607142857142854,
+  "ols_trend_p_value": 0.009099350839819074,
+  "ols_r_squared": 0.7050961610652677,
+  "weekday_avg_night_orders": 524.2,
+  "weekend_avg_night_orders": 523.4375,
+  "limitations": [
+    "Only 8 post-launch weeks (W9-W16) exist \u2014 too short to capture annual seasonality, holidays, or weather shocks.",
+    "Launch-week novelty inflated W9 (highest week), pulling linear trend slopes downward early in the lifecycle.",
+    "50% of customers received waived night delivery fees during W9-W16; stopping free delivery would shift demand downward relative to this baseline.",
+    "Forecast intervals assume stationary residual variance and do not model supply/rider capacity constraints."
+  ]
+}
