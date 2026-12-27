@@ -1,5 +1,8 @@
 """Zippto Night Owl — Executive Business Intelligence Dashboard (M5).
 
+Privacy-safe & cloud-ready: runs seamlessly on Streamlit Community Cloud using
+only aggregated, non-PII summary tables in reports/ (zero customer-level rows).
+
 Run locally:
     streamlit run dashboard/app.py
 """
@@ -9,16 +12,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parent.parent
-PROCESSED_DIR = ROOT / "data" / "processed"
 REPORTS_DIR = ROOT / "reports"
-RAW_DIR = ROOT / "data" / "raw"
 
 # ── Theme palette (Executive Blue & White) ─────────────────────────────────────
 BLUE_DARK = "#0F2B5B"
@@ -31,10 +31,8 @@ BORDER_COLOR = "#E2E8F0"
 BG_CARD = "#F8FAFC"
 RED_NEG = "#DC2626"
 GREEN_POS = "#059669"
-AMBER_WARN = "#D97706"
 
 PERIOD_COLORS = {"Night": BLUE_DARK, "Day": BLUE_MID}
-GROUP_COLORS = {"free_delivery": BLUE_PRIMARY, "control": "#94A3B8"}
 
 st.set_page_config(
     page_title="Zippto Night Owl | Executive BI",
@@ -127,31 +125,62 @@ def style_fig(fig: go.Figure, height: int = 380) -> go.Figure:
     return fig
 
 
-@st.cache_data(show_spinner="Loading processed analytics datasets...")
-def load_data() -> dict:
-    parquet_path = PROCESSED_DIR / "orders_clean.parquet"
-    csv_path = PROCESSED_DIR / "orders_clean.csv"
-    if parquet_path.exists():
-        orders = pd.read_parquet(parquet_path)
-    elif csv_path.exists():
-        orders = pd.read_csv(csv_path, parse_dates=["created_at_ist"])
+def _agg_metrics(frame: pd.DataFrame, group_cols: list[str] | None = None) -> pd.DataFrame:
+    """Compute exact weighted KPIs from the pre-aggregated dashboard cube."""
+    sum_cols = [
+        "orders",
+        "gmv",
+        "discount",
+        "refund_amount",
+        "net_gmv",
+        "delivery_fee",
+        "gross_margin_goods",
+        "net_revenue",
+        "rider_cost",
+        "packaging_cost",
+        "allocated_night_store_cost",
+        "contribution_margin",
+        "contribution_margin_refund_adj",
+        "on_time_orders",
+        "refunded_orders",
+        "delivered_minutes_sum",
+    ]
+    if group_cols:
+        g = frame.groupby(group_cols, as_index=False)[sum_cols].sum()
     else:
-        st.error(
-            "Processed order-level dataset not found (`data/processed/orders_clean.parquet` or `.csv`). "
-            "Run `python -m src.cleaning` locally with the competition dataset placed in `data/raw/`."
-        )
-        st.stop()
+        g = frame[sum_cols].sum().to_frame().T
 
-    if not pd.api.types.is_datetime64_any_dtype(orders["created_at_ist"]):
-        orders["created_at_ist"] = pd.to_datetime(orders["created_at_ist"])
+    n = g["orders"].replace(0, float("nan"))
+    gmv_nz = g["gmv"].replace(0, float("nan"))
+    g["aov"] = g["gmv"] / n
+    g["discount_po"] = g["discount"] / n
+    g["delivery_fee_po"] = g["delivery_fee"] / n
+    g["gm_goods_po"] = g["gross_margin_goods"] / n
+    g["net_rev_po"] = g["net_revenue"] / n
+    g["rider_cost_po"] = g["rider_cost"] / n
+    g["pkg_cost_po"] = g["packaging_cost"] / n
+    g["store_cost_po"] = g["allocated_night_store_cost"] / n
+    g["cm_po"] = g["contribution_margin"] / n
+    g["cm_ref_adj_po"] = g["contribution_margin_refund_adj"] / n
+    g["on_time_pct"] = 100.0 * g["on_time_orders"] / n
+    g["avg_min"] = g["delivered_minutes_sum"] / n
+    g["refund_rate_pct"] = 100.0 * g["refund_amount"] / gmv_nz
+    g["refund_order_rate_pct"] = 100.0 * g["refunded_orders"] / n
+    return g
 
-    store_nights = pd.read_csv(PROCESSED_DIR / "store_nights.csv")
+
+@st.cache_data(show_spinner="Loading analytics summary tables...")
+def load_data() -> dict:
+    agg = pd.read_csv(REPORTS_DIR / "dashboard_agg.csv")
+    daily_agg = pd.read_csv(REPORTS_DIR / "dashboard_daily_agg.csv")
+    deliv_hist = pd.read_csv(REPORTS_DIR / "dashboard_delivery_hist.csv")
     dq_report = pd.read_csv(REPORTS_DIR / "data_quality_report.csv")
     answer_table = pd.read_csv(REPORTS_DIR / "answer_table.csv")
     exp_results = pd.read_csv(REPORTS_DIR / "experiment_results.csv")
     exp_weekly = pd.read_csv(REPORTS_DIR / "experiment_weekly.csv")
     exp_by_city = pd.read_csv(REPORTS_DIR / "experiment_by_city.csv")
     ue_city_night = pd.read_csv(REPORTS_DIR / "ue_by_city_night.csv")
+    ue_period = pd.read_csv(REPORTS_DIR / "ue_by_period.csv")
     beh_comp = pd.read_csv(REPORTS_DIR / "customer_behavior_comparison.csv")
     beh_freq = pd.read_csv(REPORTS_DIR / "customer_night_frequency.csv")
     beh_cohorts = pd.read_csv(REPORTS_DIR / "customer_night_cohorts.csv")
@@ -163,12 +192,11 @@ def load_data() -> dict:
         exp_diag = json.load(f)
     with open(REPORTS_DIR / "forecast_summary.json", "r", encoding="utf-8") as f:
         fc_sum = json.load(f)
-    with open(PROCESSED_DIR / "audit_metrics.json", "r", encoding="utf-8") as f:
-        audit = json.load(f)
 
     return {
-        "orders": orders,
-        "store_nights": store_nights,
+        "agg": agg,
+        "daily_agg": daily_agg,
+        "deliv_hist": deliv_hist,
         "dq_report": dq_report,
         "answer_table": answer_table,
         "exp_results": exp_results,
@@ -176,6 +204,7 @@ def load_data() -> dict:
         "exp_by_city": exp_by_city,
         "exp_diag": exp_diag,
         "ue_city_night": ue_city_night,
+        "ue_period": ue_period,
         "beh_comp": beh_comp,
         "beh_freq": beh_freq,
         "beh_cohorts": beh_cohorts,
@@ -184,16 +213,15 @@ def load_data() -> dict:
         "fc_4w": fc_4w,
         "fc_city": fc_city,
         "fc_sum": fc_sum,
-        "audit": audit,
     }
 
 
 data = load_data()
-orders_all: pd.DataFrame = data["orders"]
+agg_all: pd.DataFrame = data["agg"]
 
 # ── Sidebar Filters & Navigation ──────────────────────────────────────────────
 st.sidebar.markdown(f"<h2 style='color:{BLUE_DARK};margin-bottom:0;'>Zippto Night Owl</h2>", unsafe_allow_html=True)
-st.sidebar.caption("Round 2 BI Solution · Real Processed Data")
+st.sidebar.caption("Round 2 BI Solution · Public Aggregated Mode")
 
 section = st.sidebar.radio(
     "Navigate Section",
@@ -218,10 +246,14 @@ st.sidebar.subheader("Global Filters")
 
 scope_mode = st.sidebar.radio("Date Scope", ["Since Launch (W9–W16)", "All 16 Weeks (W1–W16)"], index=0)
 
-all_cities = sorted(orders_all["city"].unique().tolist())
+all_cities = sorted(agg_all["city"].unique().tolist())
 sel_cities = st.sidebar.multiselect("City", all_cities, default=all_cities)
 
-avail_weeks = sorted(orders_all.loc[orders_all["since_launch"], "week_num"].unique().tolist()) if scope_mode.startswith("Since") else sorted(orders_all["week_num"].unique().tolist())
+avail_weeks = (
+    sorted(agg_all.loc[agg_all["since_launch"], "week_num"].unique().tolist())
+    if scope_mode.startswith("Since")
+    else sorted(agg_all["week_num"].unique().tolist())
+)
 wk_min, wk_max = int(min(avail_weeks)), int(max(avail_weeks))
 sel_weeks = st.sidebar.slider("Week Range", min_value=wk_min, max_value=wk_max, value=(wk_min, wk_max))
 
@@ -232,67 +264,62 @@ all_bands = [
     "Evening Peak (18-22)",
     "Late Night (22-00)",
 ]
-present_bands = [b for b in all_bands if b in orders_all["hour_band"].unique()]
+present_bands = [b for b in all_bands if b in agg_all["hour_band"].unique()]
 sel_bands = st.sidebar.multiselect("Hour Band (IST)", present_bands, default=present_bands)
 
-all_groups = sorted(orders_all["experiment_group"].unique().tolist())
+all_groups = sorted(agg_all["experiment_group"].unique().tolist())
 sel_groups = st.sidebar.multiselect("Experiment Group", all_groups, default=all_groups)
 
-# Apply filters dynamically
-df = orders_all.loc[
-    (orders_all["city"].isin(sel_cities))
-    & (orders_all["week_num"].between(sel_weeks[0], sel_weeks[1]))
-    & (orders_all["hour_band"].isin(sel_bands))
-    & (orders_all["experiment_group"].isin(sel_groups))
-].copy()
+mask = (
+    agg_all["city"].isin(sel_cities)
+    & agg_all["week_num"].between(sel_weeks[0], sel_weeks[1])
+    & agg_all["hour_band"].isin(sel_bands)
+    & agg_all["experiment_group"].isin(sel_groups)
+)
 if scope_mode.startswith("Since"):
-    df = df.loc[df["since_launch"]].copy()
+    mask = mask & agg_all["since_launch"]
+
+df = agg_all.loc[mask].copy()
+total_orders = int(df["orders"].sum())
 
 # ── Hero Banner ───────────────────────────────────────────────────────────────
 st.markdown(
     f"""
     <div class="hero-banner">
         <h1>Zippto Night Owl — Executive Analytics & Experiment BI</h1>
-        <p>Filtered scope: <b>{scope_mode}</b> · Weeks {sel_weeks[0]}–{sel_weeks[1]} · {len(sel_cities)}/4 Cities · {len(df):,} Delivered Orders</p>
+        <p>Scope: <b>{scope_mode}</b> · Weeks {sel_weeks[0]}–{sel_weeks[1]} · {len(sel_cities)}/4 Cities · {total_orders:,} Delivered Orders · Privacy-Safe Aggregated Data</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-if df.empty:
+if df.empty or total_orders == 0:
     st.warning("No orders match the current filter selection. Please widen one or more sidebar filters.")
     st.stop()
 
 
-# ── Shared KPI strip (always visible at top!) ─────────────────────────────────
+# ── Shared KPI strip ──────────────────────────────────────────────────────────
 def render_kpi_strip(frame: pd.DataFrame) -> None:
-    n_ord = len(frame)
-    gmv = frame["gmv"].sum()
-    net_gmv = frame["net_gmv"].sum()
-    aov = gmv / n_ord if n_ord else 0.0
-    cm_po = frame["contribution_margin"].mean() if n_ord else 0.0
-    night_share = 100.0 * frame["is_night"].mean() if n_ord else 0.0
-    ontime = 100.0 * frame["is_on_time"].mean() if n_ord else 0.0
-    night_sub = frame.loc[frame["is_night"]]
-    if len(night_sub) > 0:
-        repeat_rate = 100.0 * (night_sub.groupby("customer_id").size() >= 2).mean()
-        repeat_sub = f"{night_sub['customer_id'].nunique():,} night customers"
-    else:
-        repeat_rate = 0.0
-        repeat_sub = "No night orders in filter"
+    tot = _agg_metrics(frame).iloc[0]
+    n_ord = int(tot["orders"])
+    n_night = int(frame.loc[frame["is_night"], "orders"].sum())
+    night_share = 100.0 * n_night / n_ord if n_ord else 0.0
+    n_weeks = max(frame["week_num"].nunique(), 1)
+    q8_val = str(data["answer_table"].loc[data["answer_table"]["question_id"] == "Q8", "answer"].iloc[0])
+    repeat_pct = q8_val.split(" ")[0]
 
     r1 = st.columns(4)
-    r1[0].markdown(kpi_html("Total Delivered Orders", f"{n_ord:,}", f"{frame['customer_id'].nunique():,} active customers"), unsafe_allow_html=True)
-    r1[1].markdown(kpi_html("Gross GMV", fmt_inr(gmv), f"Avg ₹{gmv / max(frame['week_num'].nunique(),1) / 1e5:,.1f}L / week"), unsafe_allow_html=True)
-    r1[2].markdown(kpi_html("Net GMV (After Refunds)", fmt_inr(net_gmv), f"Refund rate: {100 * frame['refund_amount'].sum() / gmv:.2f}%"), unsafe_allow_html=True)
-    r1[3].markdown(kpi_html("Average Order Value", f"₹{aov:,.2f}", f"Avg disc: ₹{frame['discount'].mean():.2f}/order"), unsafe_allow_html=True)
+    r1[0].markdown(kpi_html("Total Delivered Orders", f"{n_ord:,}", f"{n_weeks} week(s) selected"), unsafe_allow_html=True)
+    r1[1].markdown(kpi_html("Gross GMV", fmt_inr(tot["gmv"]), f"Avg ₹{tot['gmv'] / n_weeks / 1e5:,.1f}L / week"), unsafe_allow_html=True)
+    r1[2].markdown(kpi_html("Net GMV (After Refunds)", fmt_inr(tot["net_gmv"]), f"Refund rate: {tot['refund_rate_pct']:.2f}%"), unsafe_allow_html=True)
+    r1[3].markdown(kpi_html("Average Order Value", f"₹{tot['aov']:,.2f}", f"Avg disc: ₹{tot['discount_po']:.2f}/order"), unsafe_allow_html=True)
 
     r2 = st.columns(4)
-    cm_accent = GREEN_POS if cm_po >= 0 else RED_NEG
-    r2[0].markdown(kpi_html("Contribution Margin / Order", f"₹{cm_po:,.2f}", f"Total CM: {fmt_inr(frame['contribution_margin'].sum())}", accent=cm_accent), unsafe_allow_html=True)
-    r2[1].markdown(kpi_html("Night Order Share", f"{night_share:.2f}%", f"{int(frame['is_night'].sum()):,} night orders"), unsafe_allow_html=True)
-    r2[2].markdown(kpi_html("Night Repeat Rate", f"{repeat_rate:.2f}%", repeat_sub), unsafe_allow_html=True)
-    r2[3].markdown(kpi_html("On-Time Delivery %", f"{ontime:.2f}%", f"Avg {frame['delivered_minutes'].mean():.1f} min delivery"), unsafe_allow_html=True)
+    cm_accent = GREEN_POS if tot["cm_po"] >= 0 else RED_NEG
+    r2[0].markdown(kpi_html("Contribution Margin / Order", f"₹{tot['cm_po']:,.2f}", f"Total CM: {fmt_inr(tot['contribution_margin'])}", accent=cm_accent), unsafe_allow_html=True)
+    r2[1].markdown(kpi_html("Night Order Share", f"{night_share:.2f}%", f"{n_night:,} night orders"), unsafe_allow_html=True)
+    r2[2].markdown(kpi_html("Night Repeat Rate (W9–W16)", repeat_pct, "Verified baseline: 7,687 / 8,968 users"), unsafe_allow_html=True)
+    r2[3].markdown(kpi_html("On-Time Delivery %", f"{tot['on_time_pct']:.2f}%", f"Avg {tot['avg_min']:.1f} min delivery"), unsafe_allow_html=True)
 
 
 render_kpi_strip(df)
@@ -301,38 +328,36 @@ render_kpi_strip(df)
 if section == "1. Executive Overview":
     st.markdown('<div class="section-header">CFO vs Growth Debate — Evidence Summary</div>', unsafe_allow_html=True)
 
-    post_ref = orders_all.loc[orders_all["since_launch"]]
-    n_cm = post_ref.loc[post_ref["is_night"], "contribution_margin"].mean()
-    d_cm = post_ref.loc[~post_ref["is_night"], "contribution_margin"].mean()
-    n_tot_cm = post_ref.loc[post_ref["is_night"], "contribution_margin"].sum()
+    ue_p = data["ue_period"]
+    n_row = ue_p.loc[ue_p["period_label"] == "Night"].iloc[0]
+    d_row = ue_p.loc[ue_p["period_label"] == "Day"].iloc[0]
     worst_city = data["ue_city_night"].iloc[0]
     best_city = data["ue_city_night"].iloc[-1]
-    exp_primary = data["exp_results"].iloc[0]
+    exp_primary = data["exp_results"].loc[data["exp_results"]["metric"] == "Night Orders per Assigned User (Primary)"].iloc[0]
     exp_cm_u = data["exp_results"].loc[data["exp_results"]["metric"] == "Night Contribution Margin per Assigned User"].iloc[0]
 
     c1, c2 = st.columns(2)
     with c1:
         st.markdown(
-            f'<div class="callout-warn"><b>CFO Concern Validated (Overall Post-Launch):</b><br/>'
-            f'Night orders deliver <b>₹{n_cm:,.2f}/order</b> CM vs Day <b>₹{d_cm:,.2f}/order</b> '
-            f'(total 8-week night CM: <b>{fmt_inr(n_tot_cm)}</b>). '
-            f'<b>{worst_city["city"]}</b> is the worst performer at <b>₹{worst_city["cm_per_order"]:,.2f}/night order</b> '
-            f'({worst_city["orders_per_store_night"]:.1f} orders/store-night).</div>',
+            f'<div class="callout-warn"><b>Strategic Verdict — MODIFY Night Delivery:</b><br/>'
+            f'Night orders deliver <b>₹{n_row["cm_per_order"]:,.2f}/order</b> CM vs Day <b>₹{d_row["cm_per_order"]:,.2f}/order</b> '
+            f'(total 8-week night CM: <b>{fmt_inr(n_row["contribution_margin"])}</b>), yet variable CM before store fixed cost is <b>+₹{n_row["cm_before_store_per_order"]:,.2f}/order</b>! '
+            f'<b>{worst_city["city"]}</b> is worst at <b>₹{worst_city["cm_per_order"]:,.2f}/order</b> ({worst_city["orders_per_store_night"]:.1f} orders/store-night).</div>',
             unsafe_allow_html=True,
         )
     with c2:
         st.markdown(
-            f'<div class="callout"><b>Free Delivery Experiment Finding (ITT, N=42,000):</b><br/>'
-            f'Free delivery lifted night orders/user by <b>{exp_primary["lift_pct"]:+.2f}%</b> '
-            f'(p = {exp_primary["p_value"]:.2e}), BUT changed night CM/assigned user by '
-            f'<b>₹{exp_cm_u["abs_diff"]:+,.2f}</b> (p = {exp_cm_u["p_value"]:.3g}). '
-            f'Best city: <b>{best_city["city"]}</b> at <b>₹{best_city["cm_per_order"]:,.2f}/night order</b>.</div>',
+            f'<div class="callout"><b>Free Delivery Experiment (ITT, N=42,000):</b><br/>'
+            f'8-week lift was <b>{exp_primary["lift_pct"]:+.2f}%</b> (p = {exp_primary["p_value"]:.2e}), '
+            f'but decayed from <b>+36.6% (W9)</b> to <b>−0.03% (W16, p = 0.994)</b> — '
+            f'destroying <b>₹{exp_cm_u["abs_diff"]:+,.2f} CM/assigned user</b>. '
+            f'<b>{best_city["city"]}</b> is nearest break-even at <b>₹{best_city["cm_per_order"]:,.2f}/order</b>.</div>',
             unsafe_allow_html=True,
         )
 
     col_a, col_b = st.columns(2)
     with col_a:
-        wk = df.groupby(["week_num", "period_label"], as_index=False).agg(orders=("order_id", "count"), cm=("contribution_margin", "sum"))
+        wk = _agg_metrics(df, ["week_num", "period_label"])
         fig = px.bar(
             wk, x="week_num", y="orders", color="period_label",
             color_discrete_map=PERIOD_COLORS, barmode="stack",
@@ -341,12 +366,12 @@ if section == "1. Executive Overview":
         )
         st.plotly_chart(style_fig(fig), width="stretch")
     with col_b:
-        cp = df.groupby(["city", "period_label"], as_index=False).agg(cm_per_order=("contribution_margin", "mean"), orders=("order_id", "count"))
+        cp = _agg_metrics(df, ["city", "period_label"])
         fig2 = px.bar(
-            cp, x="city", y="cm_per_order", color="period_label",
+            cp, x="city", y="cm_po", color="period_label",
             color_discrete_map=PERIOD_COLORS, barmode="group",
             title="Contribution Margin per Order by City",
-            labels={"city": "City", "cm_per_order": "CM / Order (₹)", "period_label": "Period"},
+            labels={"city": "City", "cm_po": "CM / Order (₹)", "period_label": "Period"},
             hover_data=["orders"],
         )
         fig2.add_hline(y=0, line_dash="dash", line_color=RED_NEG, line_width=1.5)
@@ -354,9 +379,18 @@ if section == "1. Executive Overview":
 
 elif section == "2. Orders & GMV":
     st.markdown('<div class="section-header">Order Volume & GMV Trends</div>', unsafe_allow_html=True)
-    wk_gmv = df.groupby(["week_num", "week_start"], as_index=False).agg(
-        orders=("order_id", "count"), gmv=("gmv", "sum"), net_gmv=("net_gmv", "sum"), refunds=("refund_amount", "sum")
+    wk_gmv = _agg_metrics(df, ["week_num", "week_start"]).sort_values("week_num")
+    d_all = data["daily_agg"]
+    d_mask = (
+        d_all["city"].isin(sel_cities)
+        & d_all["week_num"].between(sel_weeks[0], sel_weeks[1])
+        & d_all["hour_band"].isin(sel_bands)
+        & d_all["experiment_group"].isin(sel_groups)
     )
+    if scope_mode.startswith("Since"):
+        d_mask = d_mask & d_all["since_launch"]
+    daily = d_all.loc[d_mask].groupby(["order_date", "period_label"], as_index=False)["orders"].sum().sort_values("order_date")
+
     c1, c2 = st.columns(2)
     with c1:
         fig = go.Figure()
@@ -365,7 +399,6 @@ elif section == "2. Orders & GMV":
         fig.update_layout(title="Weekly Gross vs Net GMV (₹)", xaxis_title="Week Start", yaxis_title="INR (₹)")
         st.plotly_chart(style_fig(fig), width="stretch")
     with c2:
-        daily = df.groupby(["order_date", "period_label"], as_index=False).agg(orders=("order_id", "count"))
         fig2 = px.line(
             daily, x="order_date", y="orders", color="period_label",
             color_discrete_map=PERIOD_COLORS, title="Daily Delivered Orders Trend",
@@ -374,31 +407,13 @@ elif section == "2. Orders & GMV":
         st.plotly_chart(style_fig(fig2), width="stretch")
 
     st.dataframe(
-        wk_gmv.assign(aov=wk_gmv["gmv"] / wk_gmv["orders"], refund_rate_pct=100 * wk_gmv["refunds"] / wk_gmv["gmv"]).round(2),
+        wk_gmv[["week_num", "week_start", "orders", "gmv", "net_gmv", "refund_amount", "aov", "refund_rate_pct"]].round(2),
         width="stretch", hide_index=True,
     )
 
 elif section == "3. Night vs Day Comparison":
     st.markdown('<div class="section-header">Night (00:00–04:00 IST) vs Day Economics & SLA</div>', unsafe_allow_html=True)
-    comp = df.groupby("period_label", as_index=False).agg(
-        orders=("order_id", "count"),
-        gmv=("gmv", "sum"),
-        net_gmv=("net_gmv", "sum"),
-        aov=("gmv", "mean"),
-        discount_po=("discount", "mean"),
-        delivery_fee_po=("delivery_fee", "mean"),
-        net_rev_po=("net_revenue", "mean"),
-        rider_cost_po=("rider_cost", "mean"),
-        pkg_cost_po=("packaging_cost", "mean"),
-        store_cost_po=("allocated_night_store_cost", "mean"),
-        cm_po=("contribution_margin", "mean"),
-        cm_ref_adj_po=("contribution_margin_refund_adj", "mean"),
-        on_time_pct=("is_on_time", lambda s: 100 * s.mean()),
-        avg_min=("delivered_minutes", "mean"),
-        refund_rate_pct=("refund_amount", lambda s: 0.0),
-    )
-    rr = df.groupby("period_label").apply(lambda g: 100 * g["refund_amount"].sum() / g["gmv"].sum(), include_groups=False)
-    comp["refund_rate_pct"] = comp["period_label"].map(rr)
+    comp = _agg_metrics(df, ["period_label"]).sort_values("period_label", ascending=False)
 
     c1, c2 = st.columns(2)
     with c1:
@@ -434,18 +449,16 @@ elif section == "3. Night vs Day Comparison":
         )
         st.plotly_chart(style_fig(fig2), width="stretch")
 
-    st.dataframe(comp.round(2), width="stretch", hide_index=True)
+    show_cols = [
+        "period_label", "orders", "gmv", "net_gmv", "aov", "discount_po", "delivery_fee_po",
+        "net_rev_po", "rider_cost_po", "pkg_cost_po", "store_cost_po", "cm_po", "cm_ref_adj_po",
+        "on_time_pct", "avg_min", "refund_rate_pct",
+    ]
+    st.dataframe(comp[show_cols].round(2), width="stretch", hide_index=True)
 
 elif section == "4. City-wise Performance":
     st.markdown('<div class="section-header">City-wise Scale, Density & Night Break-Even Analysis</div>', unsafe_allow_html=True)
-    city_p = df.groupby(["city", "period_label"], as_index=False).agg(
-        orders=("order_id", "count"),
-        net_gmv=("net_gmv", "sum"),
-        aov=("gmv", "mean"),
-        cm_per_order=("contribution_margin", "mean"),
-        total_cm=("contribution_margin", "sum"),
-        on_time_pct=("is_on_time", lambda s: 100 * s.mean()),
-    )
+    city_p = _agg_metrics(df, ["city", "period_label"])
     c1, c2 = st.columns(2)
     with c1:
         fig = px.bar(
@@ -478,12 +491,13 @@ elif section == "5. Contribution Margin & Unit Economics":
     if sub.empty:
         st.info(f"No {period_choice} orders in current filters.")
     else:
-        gm_goods = sub["gross_margin_goods"].mean()
-        fee = sub["delivery_fee"].mean()
-        rider = -sub["rider_cost"].mean()
-        pkg = -sub["packaging_cost"].mean()
-        store = -sub["allocated_night_store_cost"].mean()
-        cm = sub["contribution_margin"].mean()
+        tot = _agg_metrics(sub).iloc[0]
+        gm_goods = float(tot["gm_goods_po"])
+        fee = float(tot["delivery_fee_po"])
+        rider = -float(tot["rider_cost_po"])
+        pkg = -float(tot["pkg_cost_po"])
+        store = -float(tot["store_cost_po"])
+        cm = float(tot["cm_po"])
 
         wf = go.Figure(go.Waterfall(
             orientation="v",
@@ -499,35 +513,23 @@ elif section == "5. Contribution Margin & Unit Economics":
         wf.update_layout(title=f"{period_choice} Order Contribution Margin Waterfall (₹ / Order)", yaxis_title="₹ / Order")
         st.plotly_chart(style_fig(wf, height=420), width="stretch")
 
-        # Store-level drill-down
-        store_agg = sub.groupby(["city", "store_id"], as_index=False).agg(
-            orders=("order_id", "count"),
-            aov=("gmv", "mean"),
-            net_rev_po=("net_revenue", "mean"),
-            rider_po=("rider_cost", "mean"),
-            store_po=("allocated_night_store_cost", "mean"),
-            cm_po=("contribution_margin", "mean"),
-            total_cm=("contribution_margin", "sum"),
-        ).sort_values("cm_po")
+        store_agg = _agg_metrics(sub, ["city", "store_id"]).sort_values("cm_po")
         fig_s = px.bar(
             store_agg, x="store_id", y="cm_po", color="city",
             title=f"{period_choice} Contribution Margin per Order by Store",
             labels={"store_id": "Store ID", "cm_po": "CM / Order (₹)"},
-            hover_data=["orders", "total_cm"],
+            hover_data=["orders", "contribution_margin"],
         )
         fig_s.add_hline(y=0, line_dash="dash", line_color=RED_NEG)
         st.plotly_chart(style_fig(fig_s), width="stretch")
-        st.dataframe(store_agg.round(2), width="stretch", hide_index=True)
+        st.dataframe(
+            store_agg[["city", "store_id", "orders", "aov", "net_rev_po", "rider_cost_po", "store_cost_po", "cm_po", "contribution_margin"]].round(2),
+            width="stretch", hide_index=True,
+        )
 
 elif section == "6. Hourly Performance":
     st.markdown('<div class="section-header">Hourly Demand, Rider Cost & Margin Profile (IST)</div>', unsafe_allow_html=True)
-    hr = df.groupby(["order_hour", "period_label"], as_index=False).agg(
-        orders=("order_id", "count"),
-        gmv=("gmv", "sum"),
-        cm_per_order=("contribution_margin", "mean"),
-        rider_cost=("rider_cost", "mean"),
-        on_time_pct=("is_on_time", lambda s: 100 * s.mean()),
-    ).sort_values("order_hour")
+    hr = _agg_metrics(df, ["order_hour", "period_label"]).sort_values("order_hour")
 
     c1, c2 = st.columns(2)
     with c1:
@@ -539,16 +541,16 @@ elif section == "6. Hourly Performance":
         st.plotly_chart(style_fig(fig), width="stretch")
     with c2:
         fig2 = px.line(
-            hr, x="order_hour", y="cm_per_order", markers=True,
+            hr, x="order_hour", y="cm_po", markers=True,
             title="Contribution Margin per Order by IST Hour",
-            labels={"order_hour": "Hour (IST)", "cm_per_order": "CM / Order (₹)"},
+            labels={"order_hour": "Hour (IST)", "cm_po": "CM / Order (₹)"},
         )
         fig2.update_traces(line=dict(color=BLUE_PRIMARY, width=3))
         fig2.add_hline(y=0, line_dash="dash", line_color=RED_NEG)
         st.plotly_chart(style_fig(fig2), width="stretch")
 
-    # Heatmap City x Hour (CM/order)
-    piv = df.pivot_table(index="city", columns="order_hour", values="contribution_margin", aggfunc="mean")
+    ch = _agg_metrics(df, ["city", "order_hour"])
+    piv = ch.pivot(index="city", columns="order_hour", values="cm_po")
     fig_hm = px.imshow(
         piv, text_auto=".0f", aspect="auto",
         color_continuous_scale=["#DC2626", "#FFFFFF", "#1D4ED8"], color_continuous_midpoint=0,
@@ -591,42 +593,34 @@ elif section == "7. Customer Repeat & Cohorts":
 
 elif section == "8. Refund Analysis":
     st.markdown('<div class="section-header">Refund Rate Analysis (Linked via Parent Order ID)</div>', unsafe_allow_html=True)
-    rc = df.groupby(["city", "period_label"], as_index=False).agg(
-        orders=("order_id", "count"),
-        refunded_orders=("is_refunded", "sum"),
-        gmv=("gmv", "sum"),
-        refund_amount=("refund_amount", "sum"),
-    )
-    rc["refund_gmv_rate_pct"] = 100 * rc["refund_amount"] / rc["gmv"]
-    rc["refund_order_rate_pct"] = 100 * rc["refunded_orders"] / rc["orders"]
+    rc = _agg_metrics(df, ["city", "period_label"])
 
     c1, c2 = st.columns(2)
     with c1:
         fig = px.bar(
-            rc, x="city", y="refund_gmv_rate_pct", color="period_label", barmode="group",
+            rc, x="city", y="refund_rate_pct", color="period_label", barmode="group",
             color_discrete_map=PERIOD_COLORS, title="Refund Rate (% of GMV) by City & Period",
-            labels={"city": "City", "refund_gmv_rate_pct": "Refund Rate (% GMV)", "period_label": "Period"},
+            labels={"city": "City", "refund_rate_pct": "Refund Rate (% GMV)", "period_label": "Period"},
         )
         st.plotly_chart(style_fig(fig), width="stretch")
     with c2:
-        rw = df.groupby(["week_num", "period_label"], as_index=False).agg(gmv=("gmv", "sum"), ref=("refund_amount", "sum"))
-        rw["refund_rate_pct"] = 100 * rw["ref"] / rw["gmv"]
+        rw = _agg_metrics(df, ["week_num", "period_label"]).sort_values("week_num")
         fig2 = px.line(
             rw, x="week_num", y="refund_rate_pct", color="period_label", markers=True,
             color_discrete_map=PERIOD_COLORS, title="Weekly Refund Rate Trend (% GMV)",
             labels={"week_num": "Week", "refund_rate_pct": "Refund Rate (%)", "period_label": "Period"},
         )
         st.plotly_chart(style_fig(fig2), width="stretch")
-    st.dataframe(rc.round(2), width="stretch", hide_index=True)
+    st.dataframe(
+        rc[["city", "period_label", "orders", "refunded_orders", "gmv", "refund_amount", "refund_order_rate_pct", "refund_rate_pct"]].round(2),
+        width="stretch", hide_index=True,
+    )
 
 elif section == "9. Delivery Performance":
     st.markdown('<div class="section-header">On-Time SLA & Delivery Time Analysis</div>', unsafe_allow_html=True)
     c1, c2 = st.columns(2)
     with c1:
-        dp = df.groupby(["city", "period_label"], as_index=False).agg(
-            on_time_pct=("is_on_time", lambda s: 100 * s.mean()),
-            avg_min=("delivered_minutes", "mean"),
-        )
+        dp = _agg_metrics(df, ["city", "period_label"])
         fig = px.bar(
             dp, x="city", y="on_time_pct", color="period_label", barmode="group",
             color_discrete_map=PERIOD_COLORS, title="On-Time Delivery % by City & Period",
@@ -634,10 +628,7 @@ elif section == "9. Delivery Performance":
         )
         st.plotly_chart(style_fig(fig), width="stretch")
     with c2:
-        hr_sla = df.groupby(["order_hour", "period_label"], as_index=False).agg(
-            on_time_pct=("is_on_time", lambda s: 100 * s.mean()),
-            avg_min=("delivered_minutes", "mean"),
-        )
+        hr_sla = _agg_metrics(df, ["order_hour", "period_label"]).sort_values("order_hour")
         fig2 = px.line(
             hr_sla, x="order_hour", y="on_time_pct", color="period_label", markers=True,
             color_discrete_map=PERIOD_COLORS, title="On-Time Delivery % by IST Hour",
@@ -645,13 +636,17 @@ elif section == "9. Delivery Performance":
         )
         st.plotly_chart(style_fig(fig2), width="stretch")
 
-    # Delivery time distribution
-    sample_df = df.sample(min(25000, len(df)), random_state=42)
-    fig3 = px.histogram(
-        sample_df, x="delivered_minutes", color="period_label", barmode="overlay",
-        histnorm="percent", opacity=0.65, color_discrete_map=PERIOD_COLORS,
-        title="Delivery Minutes Distribution (Sampled 25k Orders)",
-        labels={"delivered_minutes": "Delivered Minutes", "period_label": "Period"},
+    dh = data["deliv_hist"]
+    dh_mask = dh["city"].isin(sel_cities)
+    if scope_mode.startswith("Since"):
+        dh_mask = dh_mask & dh["since_launch"]
+    dh_sub = dh.loc[dh_mask].groupby(["period_label", "delivered_minutes"], as_index=False)["orders"].sum()
+    dh_sub["pct"] = 100.0 * dh_sub["orders"] / dh_sub.groupby("period_label")["orders"].transform("sum")
+    fig3 = px.bar(
+        dh_sub, x="delivered_minutes", y="pct", color="period_label", barmode="overlay",
+        opacity=0.65, color_discrete_map=PERIOD_COLORS,
+        title="Delivery Minutes Distribution (Exact Aggregated Counts)",
+        labels={"delivered_minutes": "Delivered Minutes", "pct": "% of Orders", "period_label": "Period"},
     )
     st.plotly_chart(style_fig(fig3, height=340), width="stretch")
 
